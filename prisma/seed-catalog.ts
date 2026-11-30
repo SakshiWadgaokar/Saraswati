@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { ItemType, PrismaClient } from '@prisma/client';
+import { InventoryTransactionType, ItemType, PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -309,8 +309,14 @@ async function main() {
     throw new Error('No Units of Measurement found. Run prisma:seed first.');
   }
 
+  const mainWh =
+    (await prisma.stockLocation.findFirst({ where: { locationType: 'MAIN_WAREHOUSE', isActive: true } })) ||
+    (await prisma.stockLocation.findFirst({ where: { isActive: true } }));
+  const actor = await prisma.user.findFirst({ orderBy: { createdAt: 'asc' }, select: { id: true } });
+
   let catCount = 0;
   let itemCount = 0;
+  let stockInitCount = 0;
 
   for (const cat of CATALOG) {
     const dbCat = await prisma.itemCategory.upsert({
@@ -327,7 +333,7 @@ async function main() {
 
     for (const prod of cat.items) {
       const uomId = uomMap.get(prod.uomCode) || fallbackUomId;
-      await prisma.item.upsert({
+      const dbItem = await prisma.item.upsert({
         where: { sku: prod.sku },
         update: {
           name: prod.name,
@@ -354,10 +360,50 @@ async function main() {
         },
       });
       itemCount++;
+
+      // Initialize opening stock = 10 ONLY when no inventory balance exists yet for this item
+      if (mainWh && actor) {
+        const existingBal = await prisma.inventoryBalance.count({ where: { itemId: dbItem.id } });
+        if (existingBal === 0) {
+          const txnNo = `TXN-OPEN10-${dbItem.id.replace(/-/g, '').slice(0, 16)}`;
+          await prisma.$transaction([
+            prisma.inventoryBalance.create({
+              data: {
+                itemId: dbItem.id,
+                locationId: mainWh.id,
+                quantityOnHand: '10.0000',
+                quantityReserved: '0.0000',
+                averageUnitCost: dbItem.standardCost,
+              },
+            }),
+            prisma.inventoryTransaction.create({
+              data: {
+                transactionNo: txnNo,
+                itemId: dbItem.id,
+                destLocationId: mainWh.id,
+                transactionType: InventoryTransactionType.OPENING_STOCK,
+                quantity: '10.0000',
+                unitCost: dbItem.standardCost,
+                totalCost: '0.00',
+                balanceAfter: '10.0000',
+                referenceType: 'OpeningStockInit',
+                referenceId: dbItem.id,
+                referenceNumber: dbItem.sku ?? prod.sku,
+                reason: 'Initial opening stock configuration (10 units)',
+                performedById: actor.id,
+                approvedById: actor.id,
+              },
+            }),
+          ]);
+          stockInitCount++;
+        }
+      }
     }
   }
 
-  console.log(`Catalog seed complete: ${catCount} categories and ${itemCount} products upserted.`);
+  console.log(
+    `Catalog seed complete: ${catCount} categories, ${itemCount} products upserted, ${stockInitCount} opening stock balances initialized to 10.`,
+  );
 }
 
 main()
