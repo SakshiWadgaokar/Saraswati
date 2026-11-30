@@ -116,6 +116,20 @@ export const updateSupplierSchema = createSupplierSchema.partial().extend({
   isActive: z.boolean().optional(),
 });
 
+const poLineItemSchema = z
+  .object({
+    itemId: z.string().uuid().optional(),
+    materialName: z.string().trim().min(2, 'Material name must be at least 2 characters').max(180).optional(),
+    uomCode: z.string().trim().min(1).max(20).optional(),
+    orderedQuantity: z.string().regex(POSITIVE_QTY_REGEX),
+    unitRate: z.string().regex(POSITIVE_QTY_REGEX),
+    taxRate: z.coerce.number().min(0).max(100).default(0),
+  })
+  .refine((val) => Boolean(val.itemId || val.materialName), {
+    message: 'Enter a raw material name',
+    path: ['materialName'],
+  });
+
 export const createPurchaseOrderSchema = z.object({
   supplierId: z.string().uuid(),
   expectedDate: z.string().optional().nullable(),
@@ -123,16 +137,7 @@ export const createPurchaseOrderSchema = z.object({
   deliveryDetails: z.string().trim().max(1000).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
   submitForAcceptance: z.boolean().default(true),
-  items: z
-    .array(
-      z.object({
-        itemId: z.string().uuid(),
-        orderedQuantity: z.string().regex(POSITIVE_QTY_REGEX),
-        unitRate: z.string().regex(POSITIVE_QTY_REGEX),
-        taxRate: z.coerce.number().min(0).max(100).default(0),
-      }),
-    )
-    .min(1),
+  items: z.array(poLineItemSchema).min(1),
 });
 
 export const updatePurchaseOrderSchema = z.object({
@@ -141,17 +146,7 @@ export const updatePurchaseOrderSchema = z.object({
   paymentTerms: z.string().trim().max(120).optional().nullable(),
   deliveryDetails: z.string().trim().max(1000).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
-  items: z
-    .array(
-      z.object({
-        itemId: z.string().uuid(),
-        orderedQuantity: z.string().regex(POSITIVE_QTY_REGEX),
-        unitRate: z.string().regex(POSITIVE_QTY_REGEX),
-        taxRate: z.coerce.number().min(0).max(100).default(0),
-      }),
-    )
-    .min(1)
-    .optional(),
+  items: z.array(poLineItemSchema).min(1).optional(),
 });
 
 export const cancelPurchaseOrderSchema = z.object({

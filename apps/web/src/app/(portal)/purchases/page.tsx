@@ -24,15 +24,21 @@ import { Badge } from '@/components/ui/badge';
 import { InfoTip } from '@/components/ui/info-tip';
 
 interface PoLineDraft {
-  itemId: string;
+  itemId?: string;
   itemName: string;
-  sku: string | null;
   uom: string;
-  availableStock: number;
   orderedQuantity: string;
   unitRate: string;
   taxRate: string;
 }
+
+const createEmptyPoLine = (): PoLineDraft => ({
+  itemName: '',
+  uom: 'KG',
+  orderedQuantity: '10',
+  unitRate: '0',
+  taxRate: '18',
+});
 
 const PO_STATUS_LABELS: Record<string, { label: string; variant: 'default' | 'info' | 'warning' | 'success' | 'danger' }> = {
   DRAFT: { label: 'Created (Draft)', variant: 'default' },
@@ -55,7 +61,7 @@ export default function PurchasesPage() {
 
   const [pos, setPos] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
-  const [rawMaterials, setRawMaterials] = useState<any[]>([]);
+  const [uoms, setUoms] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [locations, setLocations] = useState<any[]>([]);
   const [selectedLoc, setSelectedLoc] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -68,14 +74,13 @@ export default function PurchasesPage() {
   // Create / Edit PO Modal
   const [showPoModal, setShowPoModal] = useState(false);
   const [editingPo, setEditingPo] = useState<any | null>(null);
-  const [materialSearch, setMaterialSearch] = useState('');
   const [poForm, setPoForm] = useState({
     supplierId: '',
     expectedDate: '',
     paymentTerms: 'Net 30 Days',
     deliveryDetails: '',
     notes: '',
-    lines: [] as PoLineDraft[],
+    lines: [createEmptyPoLine()] as PoLineDraft[],
   });
 
   // Delete/Cancel confirmation modal
@@ -103,16 +108,15 @@ export default function PurchasesPage() {
         ...(statusFilter ? { status: statusFilter } : {}),
         ...(search ? { search } : {}),
       });
-      const [poRes, supRes, rmRes, allItemRes, locRes] = await Promise.all([
+      const [poRes, supRes, uomRes, locRes] = await Promise.all([
         apiRequest<{ data: any[] }>(`/purchasing/purchase-orders?${qs}`).catch(() => ({ data: [] })),
         apiRequest<{ data: any[] }>('/purchasing/suppliers?limit=100').catch(() => ({ data: [] })),
-        apiRequest<{ data: any[] }>('/inventory/items?limit=100&itemType=RAW_MATERIAL').catch(() => ({ data: [] })),
-        apiRequest<{ data: any[] }>('/inventory/items?limit=100').catch(() => ({ data: [] })),
+        apiRequest<Array<{ id: string; code: string; name: string }>>('/inventory/uoms').catch(() => []),
         apiRequest<any[]>('/inventory/locations').catch(() => []),
       ]);
       setPos(poRes.data || []);
       setSuppliers(supRes.data || []);
-      setRawMaterials(rmRes.data?.length ? rmRes.data : allItemRes.data || []);
+      setUoms(uomRes || []);
       setLocations(locRes || []);
       setSelectedLoc((prev) => prev || locRes.find((l: any) => l.locationType === 'MAIN_WAREHOUSE')?.id || locRes[0]?.id || '');
     } finally {
@@ -129,49 +133,9 @@ export default function PurchasesPage() {
     [suppliers, poForm.supplierId],
   );
 
-  const searchableMaterials = useMemo(() => {
-    const q = materialSearch.trim().toLowerCase();
-    return rawMaterials
-      .filter((m) => {
-        if (!q) return true;
-        return (
-          m.name?.toLowerCase().includes(q) ||
-          (m.sku && m.sku.toLowerCase().includes(q)) ||
-          (m.productCode && m.productCode.toLowerCase().includes(q))
-        );
-      })
-      .slice(0, 12);
-  }, [rawMaterials, materialSearch]);
-
-  const addMaterialLine = (item: any) => {
-    setPoForm((prev) => {
-      if (prev.lines.some((l) => l.itemId === item.id)) {
-        return prev;
-      }
-      return {
-        ...prev,
-        lines: [
-          ...prev.lines,
-          {
-            itemId: item.id,
-            itemName: item.name,
-            sku: item.sku || item.productCode || null,
-            uom: item.uom?.code || 'NOS',
-            availableStock: Number(item.totalAvailable ?? item.availableQuantity ?? 0),
-            orderedQuantity: '10',
-            unitRate: String(Number(item.standardCost || 0)),
-            taxRate: String(Number(item.defaultTaxRate || 0)),
-          },
-        ],
-      };
-    });
-    setMaterialSearch('');
-  };
-
   const openCreatePo = () => {
     const defaultSup = suppliers[0];
     setEditingPo(null);
-    setMaterialSearch('');
     setError(null);
     setPoForm({
       supplierId: defaultSup?.id || '',
@@ -179,14 +143,13 @@ export default function PurchasesPage() {
       paymentTerms: defaultSup ? `Net ${defaultSup.paymentTermsDays} Days` : 'Net 30 Days',
       deliveryDetails: '',
       notes: '',
-      lines: [],
+      lines: [createEmptyPoLine()],
     });
     setShowPoModal(true);
   };
 
   const openEditPo = (po: any) => {
     setEditingPo(po);
-    setMaterialSearch('');
     setError(null);
     setPoForm({
       supplierId: po.supplierId,
@@ -197,9 +160,7 @@ export default function PurchasesPage() {
       lines: (po.items || []).map((line: any) => ({
         itemId: line.itemId,
         itemName: line.item?.name || 'Material',
-        sku: line.item?.sku || line.item?.productCode || null,
-        uom: line.item?.uom?.code || 'NOS',
-        availableStock: 0,
+        uom: line.item?.uom?.code || 'KG',
         orderedQuantity: String(Number(line.orderedQuantity)),
         unitRate: String(Number(line.unitRate)),
         taxRate: String(Number(line.taxRate || 0)),
@@ -228,8 +189,9 @@ export default function PurchasesPage() {
       setError('Please select a supplier.');
       return;
     }
-    if (poForm.lines.length === 0) {
-      setError('Search and add at least one raw material to the Purchase Order.');
+    const validLines = poForm.lines.filter((l) => l.itemName.trim().length >= 2);
+    if (validLines.length === 0) {
+      setError('Enter at least one raw material name (minimum 2 characters).');
       return;
     }
     setSaving(true);
@@ -240,8 +202,8 @@ export default function PurchasesPage() {
         paymentTerms: poForm.paymentTerms || null,
         deliveryDetails: poForm.deliveryDetails || null,
         notes: poForm.notes || null,
-        items: poForm.lines.map((l) => ({
-          itemId: l.itemId,
+        items: validLines.map((l) => ({
+          ...(l.itemId ? { itemId: l.itemId } : { materialName: l.itemName.trim(), uomCode: l.uom || 'KG' }),
           orderedQuantity: String(Number(l.orderedQuantity)),
           unitRate: String(Number(l.unitRate)),
           taxRate: Number(l.taxRate || 0),
@@ -662,62 +624,35 @@ export default function PurchasesPage() {
                   />
                 </div>
 
-                {/* Searchable Raw Material Selection (replaces old dropdown) */}
+                {/* Manual Raw Material Entry (Direct text input — no suggestion dropdown) */}
                 <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                  <label className="block text-sm font-semibold text-slate-800">
-                    Search &amp; Add Raw Materials
-                  </label>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                    <input
-                      value={materialSearch}
-                      onChange={(e) => setMaterialSearch(e.target.value)}
-                      placeholder="Type raw material name, SKU, or product code to search..."
-                      className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm"
-                    />
+                  <div className="flex items-center justify-between">
+                    <label className="block text-sm font-semibold text-slate-800">
+                      Raw Materials
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setPoForm((prev) => ({
+                          ...prev,
+                          lines: [...prev.lines, createEmptyPoLine()],
+                        }))
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Material
+                    </Button>
                   </div>
-                  <div className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white">
-                    {searchableMaterials.length === 0 ? (
-                      <p className="p-3 text-center text-xs text-slate-400">No matching raw materials found.</p>
-                    ) : (
-                      searchableMaterials.map((mat) => {
-                        const alreadyAdded = poForm.lines.some((l) => l.itemId === mat.id);
-                        return (
-                          <button
-                            key={mat.id}
-                            type="button"
-                            disabled={alreadyAdded}
-                            onClick={() => addMaterialLine(mat)}
-                            className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
-                              alreadyAdded ? 'bg-slate-50 text-slate-400' : 'hover:bg-indigo-50'
-                            }`}
-                          >
-                            <div>
-                              <p className="font-semibold text-slate-900">{mat.name}</p>
-                              <p className="text-[11px] text-slate-500">
-                                {mat.sku || mat.productCode || 'No Code'} • Stock: {Number(mat.totalAvailable ?? mat.availableQuantity ?? 0)} {mat.uom?.code || ''} • Est. Rate: {formatINR(mat.standardCost || 0)}
-                                {mat.preferredSupplier?.name ? ` • Preferred Supplier: ${mat.preferredSupplier.name}` : ''}
-                              </p>
-                            </div>
-                            <span className="font-semibold text-brand-600">
-                              {alreadyAdded ? 'Added' : '+ Add'}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
 
-                {/* Selected PO Raw Material Lines */}
-                {poForm.lines.length > 0 && (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 text-slate-600">
                         <tr>
-                          <th className="px-3 py-2">Raw Material</th>
-                          <th className="px-3 py-2 w-24">Qty</th>
-                          <th className="px-3 py-2 w-28">Rate (₹)</th>
+                          <th className="px-3 py-2">Raw Material Name *</th>
+                          <th className="px-3 py-2 w-24">Unit</th>
+                          <th className="px-3 py-2 w-24">Qty *</th>
+                          <th className="px-3 py-2 w-28">Rate (₹) *</th>
                           <th className="px-3 py-2 w-20">GST %</th>
                           <th className="px-3 py-2 text-right">Line Total</th>
                           <th className="px-3 py-2 w-10" />
@@ -727,13 +662,51 @@ export default function PurchasesPage() {
                         {poForm.lines.map((line, idx) => {
                           const sub = Number(line.orderedQuantity || 0) * Number(line.unitRate || 0);
                           const total = sub + (sub * Number(line.taxRate || 0)) / 100;
+                          const unitOptions = uoms.length
+                            ? uoms.map((u) => u.code)
+                            : ['KG', 'GM', 'MT', 'PCS', 'NOS', 'LTR', 'MTR', 'BOX'];
                           return (
-                            <tr key={line.itemId}>
+                            <tr key={idx}>
                               <td className="px-3 py-2">
-                                <p className="font-semibold text-slate-900">{line.itemName}</p>
-                                <p className="text-[11px] text-slate-500">
-                                  {line.sku || 'No Code'} • Unit: {line.uom}
-                                </p>
+                                <input
+                                  type="text"
+                                  required
+                                  value={line.itemName}
+                                  placeholder="Enter raw material name (e.g. SS 304 Sheet)"
+                                  onChange={(e) =>
+                                    setPoForm((prev) => {
+                                      const next = [...prev.lines];
+                                      next[idx] = {
+                                        ...next[idx],
+                                        itemId: undefined,
+                                        itemName: e.target.value,
+                                      };
+                                      return { ...prev, lines: next };
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+                                />
+                              </td>
+                              <td className="px-3 py-2">
+                                <select
+                                  value={line.uom}
+                                  onChange={(e) =>
+                                    setPoForm((prev) => {
+                                      const next = [...prev.lines];
+                                      next[idx] = {
+                                        ...next[idx],
+                                        itemId: undefined,
+                                        uom: e.target.value,
+                                      };
+                                      return { ...prev, lines: next };
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                                >
+                                  {unitOptions.map((code) => (
+                                    <option key={code} value={code}>{code}</option>
+                                  ))}
+                                </select>
                               </td>
                               <td className="px-3 py-2">
                                 <input
@@ -749,7 +722,7 @@ export default function PurchasesPage() {
                                       return { ...prev, lines: next };
                                     })
                                   }
-                                  className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
                                 />
                               </td>
                               <td className="px-3 py-2">
@@ -766,7 +739,7 @@ export default function PurchasesPage() {
                                       return { ...prev, lines: next };
                                     })
                                   }
-                                  className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
                                 />
                               </td>
                               <td className="px-3 py-2">
@@ -783,23 +756,25 @@ export default function PurchasesPage() {
                                       return { ...prev, lines: next };
                                     })
                                   }
-                                  className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                                  className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
                                 />
                               </td>
                               <td className="px-3 py-2 text-right font-semibold">{formatINR(total)}</td>
                               <td className="px-3 py-2 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPoForm((prev) => ({
-                                      ...prev,
-                                      lines: prev.lines.filter((_, i) => i !== idx),
-                                    }))
-                                  }
-                                  className="text-red-500 hover:text-red-700"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
+                                {poForm.lines.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPoForm((prev) => ({
+                                        ...prev,
+                                        lines: prev.lines.filter((_, i) => i !== idx),
+                                      }))
+                                    }
+                                    className="text-red-500 hover:text-red-700"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -807,7 +782,7 @@ export default function PurchasesPage() {
                       </tbody>
                     </table>
                   </div>
-                )}
+                </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Input

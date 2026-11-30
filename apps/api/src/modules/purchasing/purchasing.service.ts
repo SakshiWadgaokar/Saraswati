@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InventoryTransactionType, InvoiceStatus, PurchaseOrderStatus } from '@prisma/client';
+import { InventoryTransactionType, InvoiceStatus, ItemType, PurchaseOrderStatus } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { PaginationQuery, ROLES } from '@erp/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -200,6 +200,51 @@ export class PurchasingService {
   // PURCHASE ORDERS — CRUD, ACCEPTANCE & WAREHOUSE WORKFLOW
   // ==========================================================================
 
+  private async resolvePoLineItems(tx: any, rawItems: any[], actor: AuthenticatedUser) {
+    const resolved: any[] = [];
+    for (const line of rawItems) {
+      if (line.itemId) {
+        resolved.push(line);
+        continue;
+      }
+      const name = String(line.materialName || '').trim();
+      if (!name) {
+        throw new BadRequestException('Raw material name is required.');
+      }
+      let existing = await tx.item.findFirst({
+        where: { name: { equals: name, mode: 'insensitive' }, isActive: true },
+        select: { id: true },
+      });
+      if (!existing) {
+        const desiredCode = String(line.uomCode || 'KG').trim().toUpperCase();
+        const uom =
+          (await tx.unitOfMeasurement.findUnique({ where: { code: desiredCode } })) ||
+          (await tx.unitOfMeasurement.findUnique({ where: { code: 'KG' } })) ||
+          (await tx.unitOfMeasurement.findFirst());
+        if (!uom) {
+          throw new BadRequestException('No Unit of Measurement configured.');
+        }
+        existing = await tx.item.create({
+          data: {
+            sku: null,
+            productCode: null,
+            name,
+            itemType: ItemType.RAW_MATERIAL,
+            uomId: uom.id,
+            standardCost: new Decimal(line.unitRate || '0').toFixed(4),
+            defaultTaxRate: new Decimal(line.taxRate ?? 0).toFixed(2),
+            visibleToDealers: false,
+            isActive: true,
+            createdById: actor.userId,
+          },
+          select: { id: true },
+        });
+      }
+      resolved.push({ ...line, itemId: existing.id });
+    }
+    return resolved;
+  }
+
   private computePoLines(rawItems: any[]) {
     let subtotal = new Decimal(0);
     let taxAmount = new Decimal(0);
@@ -316,11 +361,12 @@ export class PurchasingService {
    * Starts in PENDING_ACCEPTANCE (or DRAFT) so authorized roles must accept before receiving.
    */
   async createPurchaseOrder(input: any, actor: AuthenticatedUser) {
-    const { lines, subtotal, taxAmount, totalAmount } = this.computePoLines(input.items);
     const initialStatus =
       input.submitForAcceptance === false ? PurchaseOrderStatus.DRAFT : PurchaseOrderStatus.PENDING_ACCEPTANCE;
 
     return this.prisma.runInTransaction(async (tx) => {
+      const resolvedItems = await this.resolvePoLineItems(tx, input.items, actor);
+      const { lines, subtotal, taxAmount, totalAmount } = this.computePoLines(resolvedItems);
       const actorDisplay = await this.getActorDisplay(tx, actor);
       const supplier = await tx.supplier.findUnique({ where: { id: input.supplierId } });
       if (!supplier) throw new NotFoundException('Selected supplier not found.');
@@ -404,7 +450,8 @@ export class PurchasingService {
       const actorDisplay = await this.getActorDisplay(tx, actor);
       let lineUpdateData: any = {};
       if (input.items && input.items.length > 0) {
-        const { lines, subtotal, taxAmount, totalAmount } = this.computePoLines(input.items);
+        const resolvedItems = await this.resolvePoLineItems(tx, input.items, actor);
+        const { lines, subtotal, taxAmount, totalAmount } = this.computePoLines(resolvedItems);
         await tx.purchaseOrderItem.deleteMany({ where: { purchaseOrderId: poId } });
         lineUpdateData = {
           subtotal: subtotal.toFixed(2),
