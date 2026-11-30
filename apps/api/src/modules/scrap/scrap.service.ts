@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { InventoryTransactionType, ScrapMovementType, ScrapStatus } from '@prisma/client';
+import { InventoryTransactionType, Prisma, ScrapMovementType, ScrapStatus } from '@prisma/client';
 import Decimal from 'decimal.js';
 import { PaginationQuery, ROLES } from '@erp/shared';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -114,6 +114,18 @@ export class ScrapService {
         include: { item: true, jobCard: true },
       });
 
+      // Deduct scrapped quantity from usable warehouse stock unless it was already issued to this Job Card
+      await this.deductUsableStockForScrap(tx, {
+        itemId: input.itemId,
+        quantity: qty,
+        jobCardId: input.jobCardId ?? null,
+        preferredLocationId: input.locationId,
+        scrapRecordId: created.id,
+        scrapCode,
+        reason: `Scrap recorded (${scrapCode}): ${input.reason}`,
+        performedById: actor.userId,
+      });
+
       await this.auditService.record(
         {
           actorUserId: actor.userId,
@@ -144,7 +156,208 @@ export class ScrapService {
       entityId: record.id,
     });
 
+    this.realtime.emitToRoles(
+      [ROLES.SUPER_ADMIN, ROLES.ADMIN_MANAGER, ROLES.INVENTORY_MANAGER],
+      'dashboard.refresh',
+      { reason: 'SCRAP_RECORDED' },
+    );
+
     return record;
+  }
+
+  /**
+   * Records multiple scrap products in a single atomic transaction and updates usable warehouse stock.
+   */
+  async recordBulkScrap(
+    input: {
+      jobCardId?: string | null;
+      employeeId?: string | null;
+      productionBatch?: string | null;
+      locationId: string;
+      notes?: string | null;
+      items: Array<{
+        itemId: string;
+        quantity: string;
+        category: any;
+        reason: string;
+        estimatedValue?: string;
+      }>;
+    },
+    actor: AuthenticatedUser,
+  ) {
+    if (!input.items || input.items.length === 0) {
+      throw new BadRequestException('Add at least one scrap product.');
+    }
+
+    const records = await this.prisma.runInTransaction(async (tx) => {
+      const createdList: any[] = [];
+
+      for (const line of input.items) {
+        const qty = new Decimal(line.quantity);
+        if (qty.lessThanOrEqualTo(0)) {
+          throw new BadRequestException('Scrap quantity must be positive for all items.');
+        }
+
+        const scrapCode = await this.sequenceService.next('SCRAP', tx, { yearOnly: true });
+
+        const created = await tx.scrapRecord.create({
+          data: {
+            scrapCode,
+            itemId: line.itemId,
+            quantity: qty.toFixed(4),
+            remainingQuantity: qty.toFixed(4),
+            category: line.category,
+            reason: line.reason,
+            employeeId: input.employeeId ?? actor.employeeId ?? null,
+            jobCardId: input.jobCardId ?? null,
+            productionBatch: input.productionBatch ?? null,
+            locationId: input.locationId,
+            status: ScrapStatus.RECORDED,
+            estimatedValue: new Decimal(line.estimatedValue || '0').toDecimalPlaces(2).toFixed(2),
+            realizedValue: '0.00',
+            notes: input.notes ?? null,
+            recordedById: actor.userId,
+            movements: {
+              create: {
+                movementType: ScrapMovementType.RECORDED,
+                quantity: qty.toFixed(4),
+                performedById: actor.userId,
+                notes: line.reason,
+              },
+            },
+          },
+          include: { item: true, jobCard: true },
+        });
+
+        await this.deductUsableStockForScrap(tx, {
+          itemId: line.itemId,
+          quantity: qty,
+          jobCardId: input.jobCardId ?? null,
+          preferredLocationId: input.locationId,
+          scrapRecordId: created.id,
+          scrapCode,
+          reason: `Scrap recorded (${scrapCode}): ${line.reason}`,
+          performedById: actor.userId,
+        });
+
+        await this.auditService.record(
+          {
+            actorUserId: actor.userId,
+            actorEmail: actor.email,
+            action: 'SCRAP_RECORDED',
+            entityType: 'ScrapRecord',
+            entityId: created.id,
+            referenceNo: scrapCode,
+            afterValue: {
+              itemId: line.itemId,
+              quantity: qty.toFixed(4),
+              category: line.category,
+              jobCardId: input.jobCardId ?? null,
+            },
+          },
+          tx,
+        );
+
+        createdList.push(created);
+      }
+
+      return createdList;
+    });
+
+    const codes = records.map((r) => r.scrapCode).join(', ');
+    await this.notifications.notify({
+      roleCodes: [ROLES.SUPER_ADMIN, ROLES.ADMIN_MANAGER, ROLES.INVENTORY_MANAGER],
+      category: 'SCRAP',
+      title: `Scrap Recorded (${records.length} item${records.length > 1 ? 's' : ''})`,
+      message: `Logged scrap IDs: ${codes}. Usable stock updated.`,
+      entityType: 'ScrapRecord',
+      entityId: records[0]?.id,
+    });
+
+    this.realtime.emitToRoles(
+      [ROLES.SUPER_ADMIN, ROLES.ADMIN_MANAGER, ROLES.INVENTORY_MANAGER],
+      'dashboard.refresh',
+      { reason: 'SCRAP_RECORDED' },
+    );
+
+    return { count: records.length, records };
+  }
+
+  /**
+   * Deducts scrapped quantity from usable (non-SCRAP_STORAGE) warehouse balances so remaining stock
+   * immediately updates across Admin and Inventory portals. Skips deduction if the item was already
+   * issued to the linked Job Card (where warehouse stock was already deducted at issue time).
+   */
+  private async deductUsableStockForScrap(
+    tx: Prisma.TransactionClient,
+    params: {
+      itemId: string;
+      quantity: Decimal;
+      jobCardId: string | null;
+      preferredLocationId: string;
+      scrapRecordId: string;
+      scrapCode: string;
+      reason: string;
+      performedById: string;
+    },
+  ) {
+    if (params.jobCardId) {
+      const jcMat = await tx.jobCardMaterial.findUnique({
+        where: { jobCardId_itemId: { jobCardId: params.jobCardId, itemId: params.itemId } },
+      });
+      if (jcMat && new Decimal(jcMat.issuedQuantity.toString()).greaterThan(0)) {
+        return;
+      }
+    }
+
+    let remaining = params.quantity;
+    const balances = await tx.inventoryBalance.findMany({
+      where: {
+        itemId: params.itemId,
+        location: { locationType: { not: 'SCRAP_STORAGE' }, isActive: true },
+      },
+      include: { location: true },
+    });
+
+    const priority = (b: (typeof balances)[number]) => {
+      if (b.locationId === params.preferredLocationId) return 0;
+      if (b.location.locationType === 'WAREHOUSE') return 1;
+      if (b.location.locationType === 'FACTORY') return 2;
+      return 3;
+    };
+
+    balances.sort((a, b) => {
+      const pDiff = priority(a) - priority(b);
+      if (pDiff !== 0) return pDiff;
+      const availA = new Decimal(a.quantityOnHand.toString()).minus(a.quantityReserved.toString());
+      const availB = new Decimal(b.quantityOnHand.toString()).minus(b.quantityReserved.toString());
+      return availB.comparedTo(availA);
+    });
+
+    for (const bal of balances) {
+      if (remaining.lessThanOrEqualTo(0)) break;
+      const available = Decimal.max(
+        new Decimal(bal.quantityOnHand.toString()).minus(bal.quantityReserved.toString()),
+        0,
+      );
+      if (available.lessThanOrEqualTo(0)) continue;
+
+      const deductHere = Decimal.min(remaining, available);
+      await this.inventoryLedger.recordMovement(tx, {
+        itemId: params.itemId,
+        locationId: bal.locationId,
+        sourceLocationId: bal.locationId,
+        destLocationId: params.preferredLocationId,
+        transactionType: InventoryTransactionType.SCRAP_GENERATION,
+        quantityDelta: deductHere.negated(),
+        referenceType: 'ScrapRecord',
+        referenceId: params.scrapRecordId,
+        referenceNumber: params.scrapCode,
+        reason: params.reason,
+        performedById: params.performedById,
+      });
+      remaining = remaining.minus(deductHere);
+    }
   }
 
   /**

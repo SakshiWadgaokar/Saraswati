@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { PERMISSIONS, ScrapCategory, formatINR } from '@erp/shared';
-import { Check, Plus, Recycle } from 'lucide-react';
+import { Check, Plus, Recycle, Trash2, X } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api-client';
 import { useAuth } from '@/context/auth-context';
 import { Button } from '@/components/ui/button';
@@ -20,15 +20,31 @@ export default function ScrapManagementPage() {
   const [jobCards, setJobCards] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'COSTING' | 'SOLD'>('ALL');
   const [showCreate, setShowCreate] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    itemId: '',
-    quantity: '',
-    category: ScrapCategory.PRODUCTION_WASTE,
-    reason: '',
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<{
+    jobCardId: string;
+    locationId: string;
+    lines: Array<{
+      itemId: string;
+      quantity: string;
+      category: ScrapCategory;
+      reason: string;
+      estimatedValue: string;
+    }>;
+  }>({
     jobCardId: '',
     locationId: '',
-    estimatedValue: '0.00',
+    lines: [
+      {
+        itemId: '',
+        quantity: '',
+        category: ScrapCategory.PRODUCTION_WASTE,
+        reason: '',
+        estimatedValue: '0.00',
+      },
+    ],
   });
 
   const load = useCallback(async () => {
@@ -46,32 +62,110 @@ export default function ScrapManagementPage() {
     setJobCards(jcRes.data);
 
     const scrapLoc = locRes.find((l) => l.locationType === 'SCRAP_STORAGE') || locRes[0];
+    const defaultItemId = itemRes.data[0]?.id || '';
     setForm((f) => ({
       ...f,
-      itemId: f.itemId || itemRes.data[0]?.id || '',
       locationId: f.locationId || scrapLoc?.id || '',
+      lines: f.lines.map((line) => ({
+        ...line,
+        itemId: line.itemId || defaultItemId,
+      })),
     }));
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
+  const addScrapLine = () => {
+    setForm((f) => ({
+      ...f,
+      lines: [
+        ...f.lines,
+        {
+          itemId: items[0]?.id || '',
+          quantity: '',
+          category: ScrapCategory.PRODUCTION_WASTE,
+          reason: '',
+          estimatedValue: '0.00',
+        },
+      ],
+    }));
+  };
+
+  const updateScrapLine = (
+    idx: number,
+    patch: Partial<{
+      itemId: string;
+      quantity: string;
+      category: ScrapCategory;
+      reason: string;
+      estimatedValue: string;
+    }>,
+  ) => {
+    setForm((f) => ({
+      ...f,
+      lines: f.lines.map((line, i) => (i === idx ? { ...line, ...patch } : line)),
+    }));
+  };
+
+  const removeScrapLine = (idx: number) => {
+    setForm((f) => ({
+      ...f,
+      lines: f.lines.length > 1 ? f.lines.filter((_, i) => i !== idx) : f.lines,
+    }));
+  };
+
   const recordScrap = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    setError(null);
+
+    const validLines = form.lines.filter(
+      (l) => l.itemId && Number(l.quantity) > 0 && l.reason.trim().length >= 3,
+    );
+    if (validLines.length === 0) {
+      setError('Add at least one product with a valid quantity and reason (min 3 chars).');
+      return;
+    }
+
+    setSaving(true);
     try {
-      const res = await apiRequest<any>('/scrap', {
+      const res = await apiRequest<{ count: number; records: any[] }>('/scrap/bulk', {
         method: 'POST',
         body: JSON.stringify({
-          ...form,
           jobCardId: form.jobCardId || null,
+          locationId: form.locationId,
+          items: validLines.map((l) => ({
+            itemId: l.itemId,
+            quantity: String(l.quantity),
+            category: l.category,
+            reason: l.reason.trim(),
+            estimatedValue: Number(l.estimatedValue || 0).toFixed(2),
+          })),
         }),
       });
       setShowCreate(false);
-      setForm((f) => ({ ...f, quantity: '', reason: '', estimatedValue: '0.00' }));
-      setFeedback(`Scrap recorded with unique ID: ${res.scrapCode}`);
+      setForm((f) => ({
+        ...f,
+        jobCardId: '',
+        lines: [
+          {
+            itemId: items[0]?.id || '',
+            quantity: '',
+            category: ScrapCategory.PRODUCTION_WASTE,
+            reason: '',
+            estimatedValue: '0.00',
+          },
+        ],
+      }));
+      const codes = (res.records || []).map((r) => r.scrapCode).join(', ');
+      setFeedback(
+        `Recorded ${res.count} scrap product${res.count > 1 ? 's' : ''} (${codes}). Remaining stock updated.`,
+      );
       await load();
     } catch (err) {
-      setFeedback(err instanceof ApiError ? err.message : 'Unable to record scrap.');
+      setError(err instanceof ApiError ? err.message : 'Unable to record scrap.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -183,6 +277,7 @@ export default function ScrapManagementPage() {
         </div>
       )}
 
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       {feedback && <div className="rounded-lg bg-indigo-50 px-4 py-3 text-sm text-indigo-800">{feedback}</div>}
 
       <Card>
@@ -271,40 +366,171 @@ export default function ScrapManagementPage() {
       </Card>
 
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <Card className="w-full max-w-lg">
-            <CardHeader><CardTitle>Record Scrap / Waste</CardTitle></CardHeader>
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
+          <Card className="my-8 w-full max-w-3xl">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle>Record Scrap / Waste (Single or Multiple Products)</CardTitle>
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </CardHeader>
             <CardContent>
-              <form onSubmit={recordScrap} className="space-y-3">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700">Material *</label>
-                  <select value={form.itemId} onChange={(e) => setForm({ ...form, itemId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-                    {items.map((i) => <option key={i.id} value={i.id}>{i.sku} — {i.name}</option>)}
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Input label="Quantity" required value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700">Category *</label>
-                    <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value as any })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-                      {Object.values(ScrapCategory).map((c) => <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
+              <form onSubmit={recordScrap} className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="block text-sm font-medium text-slate-700">Related Job Card (Optional)</label>
-                    <select value={form.jobCardId} onChange={(e) => setForm({ ...form, jobCardId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                    <select
+                      value={form.jobCardId}
+                      onChange={(e) => setForm({ ...form, jobCardId: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
                       <option value="">None</option>
-                      {jobCards.map((j) => <option key={j.id} value={j.id}>{j.jobCardNumber}</option>)}
+                      {jobCards.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.jobCardNumber} — {j.finishedProduct?.name || ''}
+                        </option>
+                      ))}
                     </select>
                   </div>
-                  <Input label="Costing (INR)" value={form.estimatedValue} onChange={(e) => setForm({ ...form, estimatedValue: e.target.value })} />
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700">Scrap Location *</label>
+                    <select
+                      required
+                      value={form.locationId}
+                      onChange={(e) => setForm({ ...form, locationId: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {locations.map((l) => (
+                        <option key={l.id} value={l.id}>{l.name}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <Input label="Reason" required value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} />
-                <div className="flex justify-end gap-2 pt-2">
+
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-semibold text-slate-800">
+                      Scrap Products ({form.lines.length}) *
+                    </label>
+                    <Button type="button" size="sm" variant="outline" onClick={addScrapLine}>
+                      <Plus className="h-3.5 w-3.5" /> Add Another Product
+                    </Button>
+                  </div>
+
+                  <div className="max-h-[45vh] space-y-3 overflow-y-auto pr-1">
+                    {form.lines.map((line, idx) => (
+                      <div
+                        key={idx}
+                        className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-3"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                            Product #{idx + 1}
+                          </span>
+                          {form.lines.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeScrapLine(idx)}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Remove
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-12">
+                          <div className="sm:col-span-6">
+                            <label className="block text-xs font-medium text-slate-700">Product / Material *</label>
+                            <select
+                              required
+                              value={line.itemId}
+                              onChange={(e) => updateScrapLine(idx, { itemId: e.target.value })}
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                            >
+                              {items.map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.sku} — {i.name} (Stock: {Number(i.totalAvailable ?? i.totalOnHand ?? 0)} {i.uom?.code || ''})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <Input
+                              label="Quantity *"
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              required
+                              value={line.quantity}
+                              onChange={(e) => updateScrapLine(idx, { quantity: e.target.value })}
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <Input
+                              label="Costing (INR)"
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={line.estimatedValue}
+                              onChange={(e) => updateScrapLine(idx, { estimatedValue: e.target.value })}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-12">
+                          <div className="sm:col-span-5">
+                            <label className="block text-xs font-medium text-slate-700">Category *</label>
+                            <select
+                              value={line.category}
+                              onChange={(e) => updateScrapLine(idx, { category: e.target.value as ScrapCategory })}
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                            >
+                              {Object.values(ScrapCategory).map((c) => (
+                                <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-7">
+                            <Input
+                              label="Reason *"
+                              required
+                              placeholder="e.g. Damaged during cutting / defective material"
+                              value={line.reason}
+                              onChange={(e) => updateScrapLine(idx, { reason: e.target.value })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs text-white sm:flex-row sm:items-center">
+                  <span>
+                    Total Products: <strong>{form.lines.length}</strong> • Total Scrap Qty:{' '}
+                    <strong>
+                      {form.lines.reduce((acc, l) => acc + (Number(l.quantity) || 0), 0)}
+                    </strong>
+                  </span>
+                  <span>
+                    Total Costing:{' '}
+                    <strong className="text-amber-300">
+                      {formatINR(form.lines.reduce((acc, l) => acc + (Number(l.estimatedValue) || 0), 0))}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
                   <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button>
-                  <Button type="submit">Generate Scrap ID & Submit</Button>
+                  <Button type="submit" disabled={saving}>
+                    {saving
+                      ? 'Saving...'
+                      : `Generate Scrap ID${form.lines.length > 1 ? 's' : ''} & Submit (${form.lines.length})`}
+                  </Button>
                 </div>
               </form>
             </CardContent>

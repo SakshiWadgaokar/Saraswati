@@ -213,7 +213,7 @@ export default function JobCardsPage() {
           ? planned
           : [{ itemId: materialOptions[0]?.id || '', quantityUsed: '1' }],
       hasScrap: false,
-      scrapItemId: planned[0]?.itemId || jc.finishedProduct?.id || materialOptions[0]?.id || '',
+      scrapItemId: jc.finishedProduct?.id || planned[0]?.itemId || materialOptions[0]?.id || '',
       scrapQuantity: '',
       scrapCategory: ScrapCategory.PRODUCTION_WASTE,
       scrapCosting: '0.00',
@@ -297,8 +297,9 @@ export default function JobCardsPage() {
         }),
       });
       const scrapNote = res.scrapRecord ? ` Scrap logged (${res.scrapRecord.scrapCode}).` : '';
+      const receiptNote = res.receiptNumber ? ` Finished goods received (${res.receiptNumber}).` : '';
       setCloseTarget(null);
-      setFeedback(`Job Card ${closeTarget.jobCardNumber} completed & closed. Finished goods received (${res.receiptNumber}).${scrapNote}`);
+      setFeedback(`Job Card ${closeTarget.jobCardNumber} completed & closed.${receiptNote}${scrapNote} Stock updated.`);
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to complete and close Job Card.');
@@ -820,7 +821,7 @@ export default function JobCardsPage() {
                   <Input
                     label={`Finished Output Qty (${closeTarget.finishedProduct?.uom?.code || 'Units'})`}
                     type="number"
-                    min="0.01"
+                    min="0"
                     step="any"
                     required
                     value={closeForm.goodQuantity}
@@ -839,6 +840,18 @@ export default function JobCardsPage() {
                       ))}
                     </select>
                   </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  Target: <span className="font-semibold text-slate-900">{Number(closeTarget.targetQuantity)}</span>
+                  {' • '}Good Output: <span className="font-semibold text-emerald-700">{Number(closeForm.goodQuantity || 0)}</span>
+                  {closeForm.hasScrap && (
+                    <>
+                      {' • '}Scrapped: <span className="font-semibold text-amber-700">{Number(closeForm.scrapQuantity || 0)}</span>
+                    </>
+                  )}
+                  <span className="block pt-0.5 text-[11px] text-slate-500">
+                    Raw materials used below are automatically deducted from warehouse stock; good output is added to stock.
+                  </span>
                 </div>
 
                 {/* Raw Materials Required / Used */}
@@ -926,7 +939,14 @@ export default function JobCardsPage() {
                     <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
                       <button
                         type="button"
-                        onClick={() => setCloseForm({ ...closeForm, hasScrap: false })}
+                        onClick={() =>
+                          setCloseForm((f) => ({
+                            ...f,
+                            hasScrap: false,
+                            scrapQuantity: '',
+                            goodQuantity: String(Number(closeTarget.targetQuantity)),
+                          }))
+                        }
                         className={`rounded-md px-3.5 py-1 text-xs font-semibold ${
                           !closeForm.hasScrap ? 'bg-slate-900 text-white' : 'text-slate-600'
                         }`}
@@ -935,7 +955,7 @@ export default function JobCardsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCloseForm({ ...closeForm, hasScrap: true })}
+                        onClick={() => setCloseForm((f) => ({ ...f, hasScrap: true }))}
                         className={`rounded-md px-3.5 py-1 text-xs font-semibold ${
                           closeForm.hasScrap ? 'bg-amber-600 text-white' : 'text-slate-600'
                         }`}
@@ -967,7 +987,20 @@ export default function JobCardsPage() {
                         step="any"
                         required
                         value={closeForm.scrapQuantity}
-                        onChange={(e) => setCloseForm({ ...closeForm, scrapQuantity: e.target.value })}
+                        onChange={(e) => {
+                          const nextScrap = e.target.value;
+                          const targetQty = Number(closeTarget.targetQuantity || 0);
+                          const scrapNum = Number(nextScrap || 0);
+                          const autoGood =
+                            Number.isFinite(scrapNum) && scrapNum >= 0
+                              ? String(Math.max(0, Number((targetQty - scrapNum).toFixed(4))))
+                              : closeForm.goodQuantity;
+                          setCloseForm({
+                            ...closeForm,
+                            scrapQuantity: nextScrap,
+                            goodQuantity: autoGood,
+                          });
+                        }}
                       />
                       <div>
                         <label className="block text-xs font-medium text-slate-700">Scrap Category *</label>

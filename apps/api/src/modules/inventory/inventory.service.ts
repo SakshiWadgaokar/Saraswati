@@ -131,12 +131,22 @@ export class InventoryService {
     ]);
 
     const data = items.map((item) => {
-      const totalOnHand = item.inventoryBalances.reduce(
+      const usableBalances = item.inventoryBalances.filter(
+        (b) => b.location?.locationType !== 'SCRAP_STORAGE',
+      );
+      const scrapBalances = item.inventoryBalances.filter(
+        (b) => b.location?.locationType === 'SCRAP_STORAGE',
+      );
+      const totalOnHand = usableBalances.reduce(
         (acc, b) => acc.plus(b.quantityOnHand.toString()),
         new Decimal(0),
       );
-      const totalReserved = item.inventoryBalances.reduce(
+      const totalReserved = usableBalances.reduce(
         (acc, b) => acc.plus(b.quantityReserved.toString()),
+        new Decimal(0),
+      );
+      const scrapOnHand = scrapBalances.reduce(
+        (acc, b) => acc.plus(b.quantityOnHand.toString()),
         new Decimal(0),
       );
       const available = Decimal.max(totalOnHand.minus(totalReserved), 0);
@@ -169,6 +179,7 @@ export class InventoryService {
         totalOnHand: totalOnHand.toFixed(4),
         totalReserved: totalReserved.toFixed(4),
         totalAvailable: available.toFixed(4),
+        scrapOnHand: scrapOnHand.toFixed(4),
       };
     });
 

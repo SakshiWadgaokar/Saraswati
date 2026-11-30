@@ -45,6 +45,12 @@ const NO_CACHE_PREFIXES = [
   '/documents/',
   '/reports/search',
   '/dealers/profile-updates',
+  '/inventory/balances',
+  '/inventory/items',
+  '/inventory/transactions',
+  '/inventory/low-stock',
+  '/scrap',
+  '/job-cards',
 ];
 
 function getCacheWindows(path: string): { freshMs: number; staleMs: number } {

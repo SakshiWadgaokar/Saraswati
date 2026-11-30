@@ -1095,10 +1095,12 @@ export class ManufacturingService {
       const primaryEmployeeId =
         resolved.ids[0] || jc.assignments[0]?.employeeId || null;
 
-      // 1. Record raw materials required / used on the Job Card & add material costing
+      // 1. Record raw materials required / used on the Job Card, deduct from warehouse stock, & add material costing
       const materialsSummary: Array<{ itemId: string; itemName: string; quantityUsed: string }> = [];
+      const deductedItemIds = new Set<string>();
       for (const mat of input.materialsUsed) {
         const qtyUsed = new Decimal(mat.quantityUsed);
+        if (qtyUsed.lessThanOrEqualTo(0)) continue;
         const item = await tx.item.findUnique({ where: { id: mat.itemId } });
         if (!item) continue;
 
@@ -1107,6 +1109,11 @@ export class ManufacturingService {
           itemName: item.name,
           quantityUsed: qtyUsed.toFixed(4),
         });
+
+        const existingMat = await tx.jobCardMaterial.findUnique({
+          where: { jobCardId_itemId: { jobCardId, itemId: item.id } },
+        });
+        const alreadyIssued = existingMat ? new Decimal(existingMat.issuedQuantity.toString()) : new Decimal(0);
 
         await tx.jobCardMaterial.upsert({
           where: { jobCardId_itemId: { jobCardId, itemId: item.id } },
@@ -1120,6 +1127,24 @@ export class ManufacturingService {
             consumedQuantity: qtyUsed.toFixed(4),
           },
         });
+
+        // Deduct any consumed quantity that was not already deducted during explicit Material Issue
+        const unissuedToDeduct = qtyUsed.minus(alreadyIssued);
+        if (unissuedToDeduct.greaterThan(0)) {
+          await this.deductAvailableWarehouseStock(tx, {
+            itemId: item.id,
+            quantity: unissuedToDeduct,
+            preferredLocationId: input.sourceLocationId || input.destLocationId || jc.locationId,
+            destLocationId: jc.locationId,
+            transactionType: InventoryTransactionType.MATERIAL_CONSUMPTION,
+            referenceType: 'JobCard',
+            referenceId: jobCardId,
+            referenceNumber: jc.jobCardNumber,
+            reason: `Material consumed on Job Card ${jc.jobCardNumber}`,
+            performedById: actor.userId,
+          });
+          deductedItemIds.add(item.id);
+        }
 
         const unitCost = new Decimal(item.standardCost.toString());
         const matCost = qtyUsed.times(unitCost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
@@ -1155,33 +1180,36 @@ export class ManufacturingService {
         });
       }
 
-      const receiptNumber = await this.sequenceService.next('FG_RECEIPT', tx);
-      const unitCost = new Decimal(jc.finishedProduct.standardCost.toString());
-      await tx.finishedGoodsReceipt.create({
-        data: {
-          receiptNumber,
-          jobCardId,
-          destLocationId: input.destLocationId,
-          quantity: goodQty.toFixed(4),
-          unitCost: unitCost.toFixed(4),
-          receivedById: actor.userId,
-          notes: input.notes || `Completed Job Card ${jc.jobCardNumber}`,
-        },
-      });
+      let receiptNumber: string | null = null;
+      if (goodQty.greaterThan(0)) {
+        receiptNumber = await this.sequenceService.next('FG_RECEIPT', tx);
+        const unitCost = new Decimal(jc.finishedProduct.standardCost.toString());
+        await tx.finishedGoodsReceipt.create({
+          data: {
+            receiptNumber,
+            jobCardId,
+            destLocationId: input.destLocationId,
+            quantity: goodQty.toFixed(4),
+            unitCost: unitCost.toFixed(4),
+            receivedById: actor.userId,
+            notes: input.notes || `Completed Job Card ${jc.jobCardNumber}`,
+          },
+        });
 
-      await this.inventoryLedger.recordMovement(tx, {
-        transactionType: InventoryTransactionType.FINISHED_GOODS_RECEIPT,
-        itemId: jc.finishedProductId,
-        locationId: input.destLocationId,
-        destLocationId: input.destLocationId,
-        quantityDelta: goodQty,
-        unitCost,
-        referenceType: 'JobCard',
-        referenceId: jobCardId,
-        referenceNumber: receiptNumber,
-        performedById: actor.userId,
-        reason: `Finished goods produced via ${jc.jobCardNumber}`,
-      });
+        await this.inventoryLedger.recordMovement(tx, {
+          transactionType: InventoryTransactionType.FINISHED_GOODS_RECEIPT,
+          itemId: jc.finishedProductId,
+          locationId: input.destLocationId,
+          destLocationId: input.destLocationId,
+          quantityDelta: goodQty,
+          unitCost,
+          referenceType: 'JobCard',
+          referenceId: jobCardId,
+          referenceNumber: receiptNumber,
+          performedById: actor.userId,
+          reason: `Finished goods produced via ${jc.jobCardNumber}`,
+        });
+      }
 
       // 3. Create linked Scrap Record if anything went to scrap
       let createdScrap: any = null;
@@ -1190,11 +1218,12 @@ export class ManufacturingService {
         const scrapLoc =
           (await tx.stockLocation.findFirst({ where: { locationType: 'SCRAP_STORAGE', isActive: true } })) ||
           (await tx.stockLocation.findUnique({ where: { id: jc.locationId } }));
+        const scrapTargetItemId = input.scrapItemId || jc.finishedProductId;
 
         createdScrap = await tx.scrapRecord.create({
           data: {
             scrapCode,
-            itemId: input.scrapItemId || jc.finishedProductId,
+            itemId: scrapTargetItemId,
             quantity: scrapQty.toFixed(4),
             remainingQuantity: scrapQty.toFixed(4),
             category: input.scrapCategory || ScrapCategory.PRODUCTION_WASTE,
@@ -1216,6 +1245,23 @@ export class ManufacturingService {
             },
           },
         });
+
+        // If the scrapped item was not already deducted via materialsUsed and is not the finished output being produced,
+        // deduct it from available non-scrap warehouse stock so remaining stock updates immediately.
+        if (scrapTargetItemId !== jc.finishedProductId && !deductedItemIds.has(scrapTargetItemId)) {
+          await this.deductAvailableWarehouseStock(tx, {
+            itemId: scrapTargetItemId,
+            quantity: scrapQty,
+            preferredLocationId: input.sourceLocationId || input.destLocationId || jc.locationId,
+            destLocationId: scrapLoc?.id || jc.locationId,
+            transactionType: InventoryTransactionType.SCRAP_GENERATION,
+            referenceType: 'ScrapRecord',
+            referenceId: createdScrap.id,
+            referenceNumber: scrapCode,
+            reason: `Scrapped during Job Card ${jc.jobCardNumber}`,
+            performedById: actor.userId,
+          });
+        }
       }
 
       // 4. Update Job Card totals, recalculate costing, and close
@@ -1343,5 +1389,76 @@ export class ManufacturingService {
       );
       return reopened;
     });
+  }
+
+  /**
+   * Deducts consumed/scrapped quantity from available non-scrap warehouse balances
+   * (preferring the specified location, then MAIN_WAREHOUSE, then FACTORY_STORE, then highest available).
+   */
+  private async deductAvailableWarehouseStock(
+    tx: Prisma.TransactionClient,
+    params: {
+      itemId: string;
+      quantity: Decimal;
+      preferredLocationId?: string | null;
+      destLocationId?: string | null;
+      transactionType: InventoryTransactionType;
+      referenceType: string;
+      referenceId: string;
+      referenceNumber: string;
+      reason: string;
+      performedById: string;
+    },
+  ) {
+    let remaining = params.quantity;
+    if (remaining.lessThanOrEqualTo(0)) return;
+
+    const balances = await tx.inventoryBalance.findMany({
+      where: {
+        itemId: params.itemId,
+        location: { locationType: { not: 'SCRAP_STORAGE' }, isActive: true },
+      },
+      include: { location: true },
+    });
+
+    const priority = (b: (typeof balances)[number]) => {
+      if (params.preferredLocationId && b.locationId === params.preferredLocationId) return 0;
+      if (b.location.locationType === 'WAREHOUSE') return 1;
+      if (b.location.locationType === 'FACTORY') return 2;
+      return 3;
+    };
+
+    balances.sort((a, b) => {
+      const pDiff = priority(a) - priority(b);
+      if (pDiff !== 0) return pDiff;
+      const availA = new Decimal(a.quantityOnHand.toString()).minus(a.quantityReserved.toString());
+      const availB = new Decimal(b.quantityOnHand.toString()).minus(b.quantityReserved.toString());
+      return availB.comparedTo(availA);
+    });
+
+    for (const bal of balances) {
+      if (remaining.lessThanOrEqualTo(0)) break;
+      const available = Decimal.max(
+        new Decimal(bal.quantityOnHand.toString()).minus(bal.quantityReserved.toString()),
+        0,
+      );
+      if (available.lessThanOrEqualTo(0)) continue;
+
+      const deductHere = Decimal.min(remaining, available);
+      await this.inventoryLedger.recordMovement(tx, {
+        itemId: params.itemId,
+        locationId: bal.locationId,
+        sourceLocationId: bal.locationId,
+        destLocationId: params.destLocationId ?? undefined,
+        transactionType: params.transactionType,
+        quantityDelta: deductHere.negated(),
+        referenceType: params.referenceType,
+        referenceId: params.referenceId,
+        referenceNumber: params.referenceNumber,
+        reason: params.reason,
+        performedById: params.performedById,
+      });
+      remaining = remaining.minus(deductHere);
+    }
   }
 }

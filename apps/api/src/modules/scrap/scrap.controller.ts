@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import {
   PERMISSIONS,
+  createBulkScrapRecordSchema,
   createScrapRecordSchema,
   disposeScrapSchema,
   paginationQuerySchema,
@@ -45,6 +46,15 @@ export class ScrapController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.scrapService.recordScrap(body, actor);
+  }
+
+  @Post('bulk')
+  @RequirePermissions(PERMISSIONS.SCRAP_RECORD)
+  recordBulk(
+    @Body(new ZodValidationPipe(createBulkScrapRecordSchema)) body: any,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.scrapService.recordBulkScrap(body, actor);
   }
 
   @Post(':id/verify')

@@ -68,7 +68,9 @@ export const jobCardDailyUpdateSchema = z.object({
 });
 
 export const completeAndCloseJobCardSchema = z.object({
-  goodQuantity: z.string().regex(POSITIVE_QTY_REGEX, 'Enter produced good quantity'),
+  goodQuantity: z
+    .string()
+    .regex(/^\d+(\.\d{1,4})?$/, 'Enter produced good quantity (0 or more)'),
   destLocationId: z.string().uuid(),
   sourceLocationId: z.string().uuid().optional(),
   workerIds: z.array(z.string().uuid()).default([]),
@@ -158,6 +160,25 @@ export const createScrapRecordSchema = z.object({
   locationId: z.string().uuid(),
   estimatedValue: z.string().regex(POSITIVE_MONEY_REGEX).default('0.00'),
   notes: z.string().trim().max(1000).optional().nullable(),
+});
+
+export const createBulkScrapRecordSchema = z.object({
+  jobCardId: z.string().uuid().optional().nullable(),
+  employeeId: z.string().uuid().optional().nullable(),
+  productionBatch: z.string().trim().max(60).optional().nullable(),
+  locationId: z.string().uuid(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        itemId: z.string().uuid(),
+        quantity: z.string().regex(POSITIVE_QTY_REGEX),
+        category: z.nativeEnum(ScrapCategory),
+        reason: z.string().trim().min(3).max(1000),
+        estimatedValue: z.string().regex(POSITIVE_MONEY_REGEX).default('0.00'),
+      }),
+    )
+    .min(1, 'Add at least one scrap product'),
 });
 
 export const verifyScrapSchema = z.object({
