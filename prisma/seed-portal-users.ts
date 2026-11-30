@@ -237,6 +237,7 @@ async function main() {
         totalAmount: '31246.00',
         paidAmount: '20000.00',
         outstandingAmount: '11246.00',
+        creditAmount: '11246.00',
         status: InvoiceStatus.PARTIALLY_PAID,
         paymentTerms: 'Net 30 Days',
         issuedById: superAdmin.id,
