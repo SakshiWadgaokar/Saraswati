@@ -355,16 +355,17 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                   <th className="px-4 py-3">{isRawMaterials ? 'HSN' : 'Category / HSN'}</th>
                   <th className="px-4 py-3 text-right">{isRawMaterials ? 'Purchase Price' : 'Cost Price'}</th>
                   {!isRawMaterials && <th className="px-4 py-3 text-right">Selling Price</th>}
+                  <th className="px-4 py-3 text-right">GST</th>
                   <th className="px-4 py-3 text-right">Stock</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
-                  <tr><td colSpan={isRawMaterials ? 5 : 6} className="p-8 text-center text-slate-500">Loading...</td></tr>
+                  <tr><td colSpan={isRawMaterials ? 6 : 7} className="p-8 text-center text-slate-500">Loading...</td></tr>
                 ) : filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={isRawMaterials ? 5 : 6} className="p-8 text-center text-slate-500">
+                    <td colSpan={isRawMaterials ? 6 : 7} className="p-8 text-center text-slate-500">
                       {isRawMaterials ? 'No raw materials added yet. Click "Add Raw Material" to add one.' : 'No products match your filter.'}
                     </td>
                   </tr>
@@ -388,6 +389,9 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                       {!isRawMaterials && (
                         <td className="px-4 py-3 text-right font-semibold text-slate-900">{formatINR(item.standardSellPrice)}</td>
                       )}
+                      <td className="px-4 py-3 text-right font-medium text-slate-700">
+                        {item.defaultTaxRate != null ? `${Number(item.defaultTaxRate)}%` : '-'}
+                      </td>
                       <td className="px-4 py-3 text-right font-medium">
                         {Number(item.totalAvailable ?? item.availableQuantity ?? 0)} {item.uom.code}
                       </td>
