@@ -58,6 +58,7 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
     name: '',
     description: '',
     categoryId: '',
+    uomId: '',
     hsnSacCode: '',
     standardSellPrice: '0.00',
     standardCost: '0',
@@ -169,7 +170,12 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
           visibleToDealers: isRawMaterials ? false : form.visibleToDealers,
         }),
       });
-      const addedStockMsg = Number(form.initialStock || 0) > 0 ? ` with ${Number(form.initialStock)} opening stock` : '';
+      const qtyVal = form.initialStock === '' ? 10 : Number(form.initialStock || 0);
+      const uomLabel = created.uom?.code || selectedCreateUomCode;
+      const addedStockMsg =
+        qtyVal > 0
+          ? ` with ${qtyVal} ${uomLabel} opening stock (Purchase Cost: ${formatINR(qtyVal * Number(form.standardCost || 0))})`
+          : '';
       const codeLabel = created.sku ? ` (${created.sku})` : created.productCode ? ` (${created.productCode})` : '';
       setFeedback(`${isRawMaterials ? 'Raw material' : 'Product'} "${created.name}"${codeLabel} added${addedStockMsg}.`);
       await load();
@@ -207,6 +213,7 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
       name: item.name || '',
       description: item.description || '',
       categoryId: item.categoryId || '',
+      uomId: item.uomId || item.uom?.id || '',
       hsnSacCode: item.hsnSacCode || '',
       standardSellPrice: Number(item.standardSellPrice || 0).toFixed(2),
       standardCost: String(Number(item.standardCost || 0)),
@@ -233,6 +240,7 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
           name: editForm.name,
           description: editForm.description || null,
           categoryId: editForm.categoryId || null,
+          uomId: editForm.uomId || undefined,
           hsnSacCode: editForm.hsnSacCode || null,
           standardSellPrice: isRawMaterials ? '0.00' : Number(editForm.standardSellPrice || 0).toFixed(2),
           standardCost: String(Number(editForm.standardCost || 0)),
@@ -261,6 +269,14 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
   const filteredItems = categoryFilter
     ? items.filter((it) => it.categoryId === categoryFilter)
     : items;
+
+  const selectedCreateUomCode =
+    uoms.find((u) => u.id === form.uomId)?.code || (isRawMaterials ? 'KG' : 'NOS');
+  const selectedEditUomCode =
+    uoms.find((u) => u.id === editForm.uomId)?.code || editingItem?.uom?.code || (isRawMaterials ? 'KG' : 'NOS');
+  const createTotalPurchaseCost = Number(form.initialStock || 0) * Number(form.standardCost || 0);
+  const createGstAmount = (createTotalPurchaseCost * Number(form.defaultTaxRate || 0)) / 100;
+  const editAddStockCost = Number(editForm.addStockQuantity || 0) * Number(editForm.standardCost || 0);
 
   return (
     <div className="space-y-6">
@@ -353,7 +369,7 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                 <tr>
                   <th className="px-4 py-3">{isRawMaterials ? 'Raw Material / Code' : 'SKU / Name'}</th>
                   <th className="px-4 py-3">{isRawMaterials ? 'HSN' : 'Category / HSN'}</th>
-                  <th className="px-4 py-3 text-right">{isRawMaterials ? 'Purchase Price' : 'Cost Price'}</th>
+                  <th className="px-4 py-3 text-right">{isRawMaterials ? 'Purchase Cost' : 'Cost Price'}</th>
                   {!isRawMaterials && <th className="px-4 py-3 text-right">Selling Price</th>}
                   <th className="px-4 py-3 text-right">GST</th>
                   <th className="px-4 py-3 text-right">Stock</th>
@@ -385,7 +401,12 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                           <Badge>{item.hsnSacCode ? `HSN ${item.hsnSacCode}` : item.itemType.replace(/_/g, ' ')}</Badge>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-medium text-slate-900">{formatINR(item.standardCost)}</td>
+                      <td className="px-4 py-3 text-right font-medium text-slate-900">
+                        {formatINR(item.standardCost)}
+                        {isRawMaterials && item.uom?.code ? (
+                          <span className="text-xs font-normal text-slate-500"> / {item.uom.code}</span>
+                        ) : null}
+                      </td>
                       {!isRawMaterials && (
                         <td className="px-4 py-3 text-right font-semibold text-slate-900">{formatINR(item.standardSellPrice)}</td>
                       )}
@@ -492,7 +513,7 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                   <div>
                     <label className="block text-sm font-medium text-slate-700">Unit (UoM) *</label>
                     <select value={form.uomId} onChange={(e) => setForm({ ...form, uomId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm">
-                      {uoms.map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
+                      {uoms.map((u) => <option key={u.id} value={u.id}>{u.code} — {u.name}</option>)}
                     </select>
                   </div>
                 ) : (
@@ -508,14 +529,14 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                     <div>
                       <label className="block text-sm font-medium text-slate-700">Unit (UoM) *</label>
                       <select value={form.uomId} onChange={(e) => setForm({ ...form, uomId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm">
-                        {uoms.map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
+                        {uoms.map((u) => <option key={u.id} value={u.id}>{u.code} — {u.name}</option>)}
                       </select>
                     </div>
                   </div>
                 )}
 
                 <Input
-                  label={isRawMaterials ? 'Purchase Price (INR)' : 'Cost Price (INR)'}
+                  label={isRawMaterials ? `Purchase Cost (INR / ${selectedCreateUomCode})` : 'Cost Price (INR)'}
                   type="number"
                   step="0.01"
                   min="0"
@@ -536,15 +557,15 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                 )}
                 <Input label="GST Rate (%)" type="number" step="0.01" min="0" max="100" value={form.defaultTaxRate} onChange={(e) => setForm({ ...form, defaultTaxRate: e.target.value })} />
                 <Input label="HSN / SAC Code" value={form.hsnSacCode} onChange={(e) => setForm({ ...form, hsnSacCode: e.target.value })} />
-                <Input label="Minimum Stock Level" type="number" step="any" min="0" required value={form.minStockLevel} onChange={(e) => setForm({ ...form, minStockLevel: e.target.value })} />
-                <Input label="Reorder Level" type="number" step="any" min="0" required value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} />
+                <Input label={`Minimum Stock Level (${selectedCreateUomCode})`} type="number" step="any" min="0" required value={form.minStockLevel} onChange={(e) => setForm({ ...form, minStockLevel: e.target.value })} />
+                <Input label={`Reorder Level (${selectedCreateUomCode})`} type="number" step="any" min="0" required value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} />
 
                 <Input
-                  label="Available / Opening Stock Qty"
+                  label={isRawMaterials ? `Quantity Added (${selectedCreateUomCode})` : 'Available / Opening Stock Qty'}
                   type="number"
                   step="any"
                   min="0"
-                  placeholder="e.g. 50"
+                  placeholder={isRawMaterials ? `e.g. 50 (${selectedCreateUomCode})` : 'e.g. 50'}
                   value={form.initialStock}
                   onChange={(e) => setForm({ ...form, initialStock: e.target.value })}
                 />
@@ -562,6 +583,21 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                     ))}
                   </select>
                 </div>
+
+                {isRawMaterials && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs text-white sm:col-span-2">
+                    <span>
+                      Adding: <strong>{Number(form.initialStock || 0)} {selectedCreateUomCode}</strong> @{' '}
+                      <strong>{formatINR(form.standardCost || 0)} / {selectedCreateUomCode}</strong>
+                    </span>
+                    <span>
+                      Purchase Cost: <strong className="text-emerald-300">{formatINR(createTotalPurchaseCost)}</strong>
+                      {createGstAmount > 0 && (
+                        <> (Incl. GST: <strong className="text-amber-300">{formatINR(createTotalPurchaseCost + createGstAmount)}</strong>)</>
+                      )}
+                    </span>
+                  </div>
+                )}
 
                 {!isRawMaterials && (
                   <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">
@@ -620,8 +656,14 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                     </select>
                   </div>
                 )}
+                <div>
+                  <label className="block text-sm font-medium text-slate-700">Unit (UoM) *</label>
+                  <select value={editForm.uomId} onChange={(e) => setEditForm({ ...editForm, uomId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                    {uoms.map((u) => <option key={u.id} value={u.id}>{u.code} — {u.name}</option>)}
+                  </select>
+                </div>
                 <Input
-                  label={isRawMaterials ? 'Purchase Price (INR)' : 'Cost Price (INR)'}
+                  label={isRawMaterials ? `Purchase Cost (INR / ${selectedEditUomCode})` : 'Cost Price (INR)'}
                   type="number"
                   step="0.01"
                   min="0"
@@ -642,23 +684,23 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                 )}
                 <Input label="GST Rate (%)" type="number" step="0.01" min="0" max="100" required hint="Splits into CGST/SGST (intra-state) or IGST (inter-state)" value={editForm.defaultTaxRate} onChange={(e) => setEditForm({ ...editForm, defaultTaxRate: e.target.value })} />
                 <Input label="HSN / SAC Code" value={editForm.hsnSacCode} onChange={(e) => setEditForm({ ...editForm, hsnSacCode: e.target.value })} />
-                <Input label="Min Stock Level" type="number" step="any" min="0" value={editForm.minStockLevel} onChange={(e) => setEditForm({ ...editForm, minStockLevel: e.target.value })} />
-                <Input label="Reorder Level" type="number" step="any" min="0" value={editForm.reorderLevel} onChange={(e) => setEditForm({ ...editForm, reorderLevel: e.target.value })} />
+                <Input label={`Min Stock Level (${selectedEditUomCode})`} type="number" step="any" min="0" value={editForm.minStockLevel} onChange={(e) => setEditForm({ ...editForm, minStockLevel: e.target.value })} />
+                <Input label={`Reorder Level (${selectedEditUomCode})`} type="number" step="any" min="0" value={editForm.reorderLevel} onChange={(e) => setEditForm({ ...editForm, reorderLevel: e.target.value })} />
 
                 <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-700">Current Available Stock</span>
                     <span className="font-bold text-emerald-700">
-                      {Number(editingItem.totalAvailable ?? editingItem.availableQuantity ?? 0)} {editingItem.uom?.code || ''}
+                      {Number(editingItem.totalAvailable ?? editingItem.availableQuantity ?? 0)} {selectedEditUomCode}
                     </span>
                   </div>
                   <div className="grid gap-2.5 sm:grid-cols-2">
                     <Input
-                      label="Add Stock Qty (Optional)"
+                      label={`Add Stock Qty (${selectedEditUomCode})`}
                       type="number"
                       step="any"
                       min="0"
-                      placeholder="0"
+                      placeholder={`0 ${selectedEditUomCode}`}
                       value={editForm.addStockQuantity}
                       onChange={(e) => setEditForm({ ...editForm, addStockQuantity: e.target.value })}
                     />
@@ -677,6 +719,12 @@ export function ItemsCatalogView({ fixedType, title }: { fixedType?: string; tit
                       </select>
                     </div>
                   </div>
+                  {isRawMaterials && Number(editForm.addStockQuantity || 0) > 0 && (
+                    <p className="mt-2 text-xs font-medium text-slate-700">
+                      Added Stock Purchase Cost: <strong className="text-brand-700">{formatINR(editAddStockCost)}</strong>{' '}
+                      ({Number(editForm.addStockQuantity)} {selectedEditUomCode} × {formatINR(editForm.standardCost || 0)}/{selectedEditUomCode})
+                    </p>
+                  )}
                 </div>
                 {!isRawMaterials && (
                   <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">

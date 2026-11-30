@@ -310,6 +310,7 @@ export class InventoryService {
           ...(normalizedProductCode !== undefined ? { productCode: normalizedProductCode } : {}),
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+          ...(input.uomId !== undefined ? { uomId: input.uomId } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.hsnSacCode !== undefined ? { hsnSacCode: input.hsnSacCode } : {}),
           ...(input.defaultTaxRate !== undefined ? { defaultTaxRate: input.defaultTaxRate } : {}),
